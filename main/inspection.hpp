@@ -48,6 +48,7 @@ private:
     void FinishPoint(int64_t now);
     void ReadSensor(int64_t now);
     void EmergencyStop();
+    void StopForDisplayFault();
     void Refresh(int64_t now);
     bool Running() const { return state_ == State::Moving || state_ == State::Staying; }
     void PrintSummary() const;

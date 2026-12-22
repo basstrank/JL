@@ -2,6 +2,8 @@
 
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <algorithm>
 #include <cstdio>
 
@@ -48,12 +50,24 @@ esp_err_t InspectionTask::Init() {
     if (err != ESP_OK) return err;
     err = alarm_.Init();
     if (err != ESP_OK) return err;
-    // 预留传感器上电稳定时间，第一次采样在停车时进行。
+    // 联调时上电检查一次，巡检统计仍使用各点停车期间的样本。
     last_sample_ms_ = NowMs();
+    if constexpr (!config::kEnableMotors) {
+        vTaskDelay(pdMS_TO_TICKS(config::kSampleIntervalMs));
+        last_sample_ms_ = NowMs();
+        float temperature = 0.0f, humidity = 0.0f;
+        if (sensor_.Read(temperature, humidity)) {
+            ESP_LOGI(kTag, "Bench DHT11 check: temp=%.1f C humidity=%.1f %%RH", temperature, humidity);
+        } else {
+            ESP_LOGW(kTag, "Bench DHT11 check could not get a sample");
+        }
+    }
     stats_.Reset();
     Refresh(NowMs());
+    if (state_ == State::Fault) return ESP_FAIL;
+    ESP_LOGI(kTag, "Motor output: %s", config::kEnableMotors ? "enabled" : "disabled (bench test)");
     ESP_LOGI(kTag, "Ready: short=gear, double=start, long=stop");
-    return state_ == State::Fault ? ESP_FAIL : ESP_OK;
+    return ESP_OK;
 }
 
 void InspectionTask::Start(int64_t now) {
@@ -69,15 +83,18 @@ void InspectionTask::Start(int64_t now) {
 }
 
 void InspectionTask::StartPoint() {
+    if (display_.Probe() != ESP_OK) {
+        StopForDisplayFault();
+        return;
+    }
     const auto& point = config::kPoints[point_];
     const auto& mode = config::kGears[gear_];
     point_has_sample_ = false;
     sensor_failed_ = false;
     state_ = State::Moving;
     ESP_LOGI(kTag, "Move to %s: %d%%, %d ms", point.name, mode.speed_percent, point.drive_ms[gear_]);
+    motion_.Forward(mode.speed_percent);
     timer_.Start(NowMs(), point.drive_ms[gear_]);
-    if (config::kEnableMotors) motion_.Forward(mode.speed_percent);
-    else ESP_LOGW(kTag, "Motor output disabled for bench test");
 }
 
 void InspectionTask::Arrive() {
@@ -93,7 +110,7 @@ void InspectionTask::ReadSensor(int64_t now) {
     float temperature = 0.0f, humidity = 0.0f;
     if (!sensor_.Read(temperature, humidity)) {
         sensor_failed_ = true;
-        ESP_LOGW(kTag, "%s DHT11 read failed (timeout or checksum)", config::kPoints[point_].name);
+        ESP_LOGW(kTag, "%s DHT11 read failed; retry at next sample", config::kPoints[point_].name);
         return;
     }
     sensor_failed_ = false;
@@ -109,7 +126,9 @@ void InspectionTask::FinishPoint(int64_t now) {
     // 每个点仅将最后一次有效读数计入统计，避免慢档采样次数影响权重。
     if (point_has_sample_) {
         stats_.Add(latest_);
-        ESP_LOGI(kTag, "Recorded point %s", config::kPoints[point_].name);
+        ESP_LOGI(kTag, "Recorded point %s: temp=%.1f C humidity=%.1f %%RH alarm=%s",
+                 config::kPoints[point_].name, latest_.temperature, latest_.humidity,
+                 warning_ ? "ON" : "OFF");
     } else {
         ESP_LOGW(kTag, "Point %s has no valid sample", config::kPoints[point_].name);
     }
@@ -133,6 +152,14 @@ void InspectionTask::EmergencyStop() {
     ESP_LOGW(kTag, "Emergency stop. Completed points: %d", completed_);
 }
 
+void InspectionTask::StopForDisplayFault() {
+    motion_.Stop();
+    alarm_.Clear();
+    warning_ = false;
+    state_ = State::Fault;
+    ESP_LOGE(kTag, "OLED communication failed, motor stopped; reset after checking wiring");
+}
+
 void InspectionTask::PrintSummary() const {
     const auto result = stats_.GetSummary();
     ESP_LOGI(kTag, "Patrol complete: points=%d, valid=%d, elapsed=%lld ms",
@@ -154,7 +181,6 @@ void InspectionTask::Refresh(int64_t now) {
     if (state_ == State::Moving) status = config::kEnableMotors ? "MOVING" : "SIM MOVE";
     if (state_ == State::Staying) status = "STAY";
     if (state_ == State::Complete) status = "DONE";
-    if (state_ == State::Fault) status = "FAULT";
     std::snprintf(rows[0], sizeof(rows[0]), "%s %s", mode, status);
 
     if (Running()) {
@@ -193,12 +219,7 @@ void InspectionTask::Refresh(int64_t now) {
     const std::array<const char*, 8> display_rows = {
         rows[0],rows[1],rows[2],rows[3],rows[4],rows[5],rows[6],rows[7]
     };
-    if (!display_.Show(display_rows) && state_ != State::Fault) {
-        motion_.Stop();
-        alarm_.Clear();
-        state_ = State::Fault;
-        ESP_LOGE(kTag, "OLED disconnected, motor stopped; reset after checking wiring");
-    }
+    if (!display_.Show(display_rows)) StopForDisplayFault();
 }
 
 void InspectionTask::Run() {
@@ -229,7 +250,7 @@ void InspectionTask::Run() {
     }
 
     alarm_.Update(warning_, now);
-    if (event != KeyEvent::None || now - last_display_ms_ >= 150) {
+    if (state_ != State::Fault && (event != KeyEvent::None || now - last_display_ms_ >= 150)) {
         Refresh(now);
         last_display_ms_ = now;
     }

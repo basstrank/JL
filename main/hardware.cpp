@@ -4,7 +4,6 @@
 #include "driver/rmt_encoder.h"
 #include "esp_log.h"
 #include "esp_timer.h"
-#include "esp_rom_sys.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include <algorithm>
@@ -131,6 +130,8 @@ esp_err_t Motion::Init() {
     esp_err_t err = gpio_config(&gpio);
     if (err != ESP_OK) return err;
     for (auto pin : kMotorPins) gpio_set_level(pin, 0);
+    if constexpr (!config::kEnableMotors) return ESP_OK;
+
     ledc_timer_config_t timer{};
     timer.speed_mode = LEDC_LOW_SPEED_MODE;
     timer.duty_resolution = LEDC_TIMER_8_BIT;
@@ -154,6 +155,8 @@ esp_err_t Motion::Init() {
 }
 
 void Motion::SetWheel(int first, int percent) {
+    if constexpr (!config::kEnableMotors) return;
+
     percent = std::clamp(percent, -100, 100);
     const auto forward = static_cast<ledc_channel_t>(first);
     const auto backward = static_cast<ledc_channel_t>(first + 1);
@@ -202,29 +205,55 @@ bool Dht11::WaitWhile(int level, int timeout_us) {
     return true;
 }
 
+const char* Dht11::ReadFrame(std::array<uint8_t, 5>& bytes) {
+    gpio_set_level(config::kDhtPin, 1); // 开漏释放总线
+    if (!WaitWhile(0, 20)) return "DATA stayed low after release";
+    if (!WaitWhile(1, 120)) return "no sensor response";
+    if (!WaitWhile(0, 120) || !WaitWhile(1, 120)) return "incomplete response pulse";
+
+    for (size_t bit = 0; bit < bytes.size() * 8; ++bit) {
+        if (!WaitWhile(0, 100)) return "data bit did not rise";
+        const int64_t start = esp_timer_get_time();
+        if (!WaitWhile(1, 120)) return "data bit did not fall";
+        auto& byte = bytes[bit / 8];
+        byte = (byte << 1) | (esp_timer_get_time() - start > 45 ? 1 : 0);
+    }
+    return nullptr;
+}
+
 bool Dht11::Read(float& temp, float& humidity) {
-    uint8_t bytes[5]{};
+    if (gpio_get_level(config::kDhtPin) == 0) {
+        ESP_LOGW(kTag, "DHT11 GPIO%d: DATA held low while idle", config::kDhtPin);
+        return false;
+    }
+
+    std::array<uint8_t, 5> bytes{};
     gpio_set_level(config::kDhtPin, 0);
     vTaskDelay(pdMS_TO_TICKS(25));
-    // 最长约 5ms 的脉冲测量放在临界区，减少调度造成的时序误差。
+    // 在临界区内测量有超时上限的脉冲，减少任务切换造成的时序误差。
     static portMUX_TYPE mux = portMUX_INITIALIZER_UNLOCKED;
     portENTER_CRITICAL(&mux);
-    gpio_set_level(config::kDhtPin, 1); // 开漏释放总线
-    esp_rom_delay_us(10);
-    bool ok = WaitWhile(1, 120) && WaitWhile(0, 120) && WaitWhile(1, 120);
-    for (int i = 0; i < 40 && ok; ++i) {
-        ok = WaitWhile(0, 100);
-        const int64_t start = esp_timer_get_time();
-        if (ok) ok = WaitWhile(1, 120);
-        if (ok) bytes[i / 8] = (bytes[i / 8] << 1) |
-            (esp_timer_get_time() - start > 45 ? 1 : 0);
-    }
+    const char* error = ReadFrame(bytes);
     portEXIT_CRITICAL(&mux);
-    if (!ok || static_cast<uint8_t>(bytes[0] + bytes[1] + bytes[2] + bytes[3]) != bytes[4]) return false;
-    if (bytes[1] > 9 || bytes[3] > 9) return false;
-    humidity = bytes[0] + bytes[1] / 10.0f;
-    temp = bytes[2] + bytes[3] / 10.0f;
-    return humidity >= 0 && humidity <= 100 && temp >= 0 && temp <= 60;
+
+    if (error) {
+        ESP_LOGW(kTag, "DHT11 GPIO%d: %s", config::kDhtPin, error);
+        return false;
+    }
+    if (static_cast<uint8_t>(bytes[0] + bytes[1] + bytes[2] + bytes[3]) != bytes[4]) {
+        ESP_LOGW(kTag, "DHT11 GPIO%d: checksum mismatch", config::kDhtPin);
+        return false;
+    }
+
+    const float measured_humidity = bytes[0] + bytes[1] / 10.0f;
+    const float measured_temp = bytes[2] + bytes[3] / 10.0f;
+    if (bytes[1] > 9 || bytes[3] > 9 || measured_humidity > 100 || measured_temp > 60) {
+        ESP_LOGW(kTag, "DHT11 GPIO%d: sample out of range", config::kDhtPin);
+        return false;
+    }
+    humidity = measured_humidity;
+    temp = measured_temp;
+    return true;
 }
 
 esp_err_t Display::Command(const uint8_t* commands, size_t size) {
@@ -249,7 +278,7 @@ esp_err_t Display::Init() {
     device.scl_speed_hz = 400000;
     err = i2c_master_bus_add_device(bus_, &device, &device_);
     if (err != ESP_OK) return err;
-    err = i2c_master_probe(bus_, config::kOledAddress, 20);
+    err = Probe();
     if (err != ESP_OK) return err;
     const uint8_t init[] = {
         0xAE,0xD5,0x80,0xA8,0x3F,0xD3,0,0x40,0x8D,0x14,0x20,0x02,
@@ -259,6 +288,9 @@ esp_err_t Display::Init() {
     };
     return Command(init, sizeof(init));
 }
+esp_err_t Display::Probe() {
+    return i2c_master_probe(bus_, config::kOledAddress, 20);
+}
 bool Display::DrawPage(int page, const uint8_t* pixels) {
     const uint8_t cmd[] = {static_cast<uint8_t>(0xB0 | page),0x00,0x10};
     if (Command(cmd, sizeof(cmd)) != ESP_OK) return false;
@@ -267,6 +299,9 @@ bool Display::DrawPage(int page, const uint8_t* pixels) {
     return i2c_master_transmit(device_, packet, sizeof(packet), 15) == ESP_OK;
 }
 bool Display::Show(const std::array<const char*, 8>& lines) {
+    // 画面沿用缓存时也检查屏幕是否还在总线上。
+    if (Probe() != ESP_OK) return false;
+
     std::array<uint8_t, 1024> frame{};
     for (int page = 0; page < 8; ++page) {
         const char* text = lines[page];

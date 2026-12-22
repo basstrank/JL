@@ -1,5 +1,7 @@
 # JL 温湿度巡检车实车调试交接文档
 
+当前分支、USB 架空验收结果和地面标定待办见[当前实车交接](real-car-handoff.md)。下文保留基准版本的准备步骤与验收表。
+
 **项目** 第三题《智能环境巡检车（温湿度监测）》
 
 **开发分支** `codex/inspection-car`
@@ -88,14 +90,14 @@ Get-FileHash ../original_car_backup.bin -Algorithm SHA256
 
 基准工程配置为 16 MB Flash，必须先确认实际芯片与容量。若检测为 16 MB，完整备份应为 16,777,216 字节。备份失败或容量不符时，先排查端口、连接及芯片配置；如遇加密或读保护，保留错误日志，不尝试绕过。原车固件备份保存在仓库外，避免把原有网络配置公开。命令使用已验证环境中的 esptool 4.x 语法，参考 [官方读写命令文档](https://docs.espressif.com/projects/esptool/en/release-v4/esp32s3/esptool/basic-commands.html)。
 
-为了先验证传感器和显示屏，建议首次打开 main/config.hpp，将 kEnableMotors 暂时改成 false，使电机保持停止。然后编译、烧录并监听。
+首次使用单独的 `build-bench` 目录构建联调固件。此构建保持电机引脚为低电平，用于验证传感器、显示屏和按键。
 
 ```powershell
-idf.py build
-idf.py -p COM8 flash monitor
+idf.py -B build-bench -D JL_BENCH_TEST=ON build
+idf.py -B build-bench -p COM8 flash monitor
 ```
 
-成功时串口应出现 Hash of data verified 或校验成功信息。启动后等待 OLED 出现 NORMAL READY，串口应有 Ready: short=gear, double=start, long=stop。退出串口监视器用 Ctrl+]。
+成功时串口应出现 Hash of data verified 或校验成功信息。上电后约 2.2 秒，联调固件会尝试读取一次 DHT11，串口以 `Bench DHT11 check` 报告结果。随后等待 OLED 出现 NORMAL READY，串口应有 `Motor output: disabled (bench test)` 和 `Ready: short=gear, double=start, long=stop`。退出串口监视器用 Ctrl+]。
 
 如果出现 Failed to connect，检查供电、数据线、COM 号和串口占用。需要手动进入下载模式时，保持车轮架空，按住 BOOT，短按 RST，松开 BOOT，再尝试烧录；烧录完成后复位并确认进入程序。正常使用时不要把 RST 当作巡检按键。
 
@@ -121,7 +123,7 @@ python -m esptool --chip esp32s3 -p COM8 -b 460800 write_flash "@flash_args"
 | NORMAL | 70% | 6 s |
 | FAST | 80% | 4 s |
 
-先保持 kEnableMotors=false。双击 BOOT，小车仍停在支架上，OLED 显示 SIM MOVE，随后 STAY，按 P1、P2、P3 顺序切换。检查 LEFT X S 倒计时逐秒更新。停留期间，TEMP 显示摄氏温度，HUM 显示相对湿度（%RH）。传感器采样间隔至少 2.2 s。
+保持使用联调固件。双击 BOOT，小车仍停在支架上，OLED 显示 SIM MOVE，随后 STAY，按 P1、P2、P3 顺序切换。检查 LEFT X S 倒计时逐秒更新。停留期间，TEMP 显示摄氏温度，HUM 显示相对湿度（%RH）。传感器采样间隔至少 2.2 s。
 
 若看到 DHT11 WAIT，稍等下一次采样；若持续 DHT11 RETRY，按第 8 节排查。正常一轮结束屏幕显示 DONE 和 POINTS 3 VALID 3（各点均至少有一次有效采样时）。
 
@@ -135,7 +137,7 @@ python -m esptool --chip esp32s3 -p COM8 -b 460800 write_flash "@flash_args"
 
 ## 6. 电机方向验证与地面标定
 
-确认采集和显示都正常后，把 kEnableMotors 改回 true，重新 build、flash monitor。先架空双轮，双击启动，确认左右轮都向车头前进方向转动，到点均停转。若只有一侧转反，检查接线，并按实际情况修改 kReverseLeft 或 kReverseRight（true 表示反向）。不要带电拔插电机线。
+确认采集和显示都正常后，在默认构建目录执行 `idf.py build` 和 `idf.py -p COM8 flash monitor`，烧录启用电机的固件。先架空双轮，双击启动，确认左右轮都向车头前进方向转动，到点均停转。若只有一侧转反，检查接线，并按实际情况修改 kReverseLeft 或 kReverseRight（true 表示反向）。不要带电拔插电机线。
 
 在架空状态下，运行时长按 BOOT 检查提前停止，随后测试电机自动停止及重启。通过后取下 USB 线或安全固定线缆，在平整空旷地面用电池测试。驾驶中远离台阶、桌边、人员和障碍物，出现异常立即停电。
 
@@ -203,8 +205,8 @@ main/config.hpp 内的 kPoints 初始行驶时间如下，各行代表从上一�
 | idf.py 不是命令 | 使用 ESP-IDF 5.5.4 终端，检查版本与工具链环境 |
 | 串口不存在/连接失败 | 换 USB 数据线/接口，核对 COM，退出 monitor，必要时进入下载模式 |
 | OLED 不亮 | 断电检查 VCC/GND、GPIO41/42、0x3C 地址与屏幕型号；倒置调整 kOledRotate180 |
-| DHT11 一直 RETRY | 检查模块供电/共地、VCC/DATA/GND 顺序、GPIO10、上拉和接触，等至少 2.2s 再观察 |
-| 电机不转 | 检查 kEnableMotors 是否已改回 true，电机供电、驱动线路和占空比 |
+| DHT11 一直 RETRY | 查串口的 GPIO10 诊断。`no sensor response` 优先核对传感器供电、共地、实际信号针和插接。`DATA held low` 或 `DATA stayed low` 优先检查是否接到地或缺少上拉。响应、数据脉冲或校验错误时检查上拉和线路接触。 |
+| 电机不转 | 检查串口是否显示 `Motor output: enabled`，并核对电机供电、驱动线路和占空比 |
 | 走错方向/明显跑偏 | 先架空检查双轮正向，核对 kReverseLeft/Right 与左右轮修正值 |
 | 频繁复位或电池发热 | 立即停电，检查电池、电机堵转、错接或供电压降 |
 | DONE 但 VALID 少于 3 | 至少有点位未得到有效采样，以串口日志定位，修好后完整重测 |

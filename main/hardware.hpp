@@ -42,11 +42,13 @@ public:
     bool Read(float& temp, float& humidity);
 private:
     bool WaitWhile(int level, int timeout_us);
+    const char* ReadFrame(std::array<uint8_t, 5>& bytes);
 };
 
 class Display {
 public:
     esp_err_t Init();
+    esp_err_t Probe();
     // 128x64 的 SSD1306，每行最多 21 个 ASCII 字符。
     bool Show(const std::array<const char*, 8>& lines);
 private:

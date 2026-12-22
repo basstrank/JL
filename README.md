@@ -4,18 +4,17 @@
 
 ## 交接资料
 
-- [实车调试交接文档（网页阅读）](docs/handoff.md)
-- [实车调试交接文档（Word）](docs/实车调试交接文档.docx)
-- [已编译基准固件（ESP32-S3，16 MB）](firmware/f364922-esp32s3.zip)
-
-固件包对应源码提交 `f364922`，调试修改参数后使用最新源码重新编译。
+- [当前交接文档和实车验收记录](docs/real-car-handoff.md)
+- [实车调试步骤和标定表](docs/handoff.md)
+- [关闭电机的联调版固件](firmware/JL-ESP32S3-16MB-bench.zip) · [启用电机的行驶版固件](firmware/JL-ESP32S3-16MB-drive.zip)
+- [原始交接文档（Word）](docs/实车调试交接文档.docx) · [基准固件 `f364922`](firmware/f364922-esp32s3.zip)
 
 ## 获取与编译
 
-在 ESP-IDF 5.5.4 终端中执行：
+在 ESP-IDF 5.5.4 终端中执行。Windows 上建议使用纯英文工程路径。
 
 ```powershell
-git clone -b codex/inspection-car https://github.com/basstrank/JL.git
+git clone -b feature/real-car-debug https://github.com/basstrank/JL.git
 cd JL
 idf.py build
 ```
@@ -23,24 +22,25 @@ idf.py build
 已经克隆仓库的同学可以执行：
 
 ```powershell
-git fetch origin
-git switch --track origin/codex/inspection-car
+git fetch origin feature/real-car-debug:refs/remotes/origin/feature/real-car-debug
+git switch --track origin/feature/real-car-debug
 idf.py build
 ```
 
-已存在本地同名分支时，使用 `git switch codex/inspection-car` 后执行 `git pull` 即可。已有其它未提交改动时，请先保存它们。
+已有本地 `feature/real-car-debug` 时，切换到该分支后执行 `git pull --ff-only origin feature/real-car-debug`。切换前先保存未提交的改动。
 
-连接实车后确认串口号，车轮架空进行首次测试，再执行：
+首次联调请先按[交接文档的烧录步骤](docs/handoff.md#3-备份原固件与首次烧录)确认串口和 Flash 容量，备份原固件并架空车轮。用单独的构建目录生成关闭电机输出的固件。
 
 ```powershell
-idf.py -p COMx flash monitor
+idf.py -B build-bench -D JL_BENCH_TEST=ON build
+idf.py -B build-bench -p COMx flash monitor
 ```
 
-`COMx` 换成真实串口，如 COM8。此工程为独立巡检固件，烧录前请保存原固件及重要配置。
+把 `COMx` 换成设备管理器显示的串口。联调固件上电后先输出 `Bench DHT11 check`，随后以 `Motor output: disabled (bench test)` 确认电机输出关闭并进入待命。传感器与显示通过检查后，使用默认的 `idf.py build` 和 `idf.py -p COMx flash monitor` 编译并烧录行驶版。
 
 ## 硬件与引脚
 
-GPIO 配置集中在 `main/config.hpp`。下表的电机、OLED 和 BOOT 引脚沿用课程 qebabe-xiaoche 主板配置。DHT11 暂定 GPIO10，实物未联调，接线前核实该脚确实空闲。
+GPIO 配置集中在 `main/config.hpp`。下表的电机、OLED 和 BOOT 引脚沿用课程 qebabe-xiaoche 主板配置。本车实测 DHT11 使用扩展板左侧 `IO10` 行的 `S` 信号针。其他小车接线前请核对引脚是否空闲。
 
 | 设备 | 端口 |
 | --- | --- |
@@ -83,11 +83,11 @@ DHT11 每隔至少 2.2 s 采样一次，校验和错误或超时会通过 OLED �
 ## 交给实车调试的同学
 
 - 首次烧录先架空车轮，核对 OLED 和按键响应，确认双轮前进方向一致，必要时修改 `kReverseLeft` / `kReverseRight`。
-- 想只测试传感器及 OLED，可先把 `kEnableMotors` 改为 false。此时仍按走停时间演练，OLED 标示 SIM MOVE，电机不驱动。
+- 使用 `build-bench` 调试传感器及 OLED。小车仍按走停时间演练，行驶阶段的 OLED 标示 `SIM MOVE`。
 - 在平整场地测量不同速度档的直行距离，至少测三次取平均。把实际行驶时间写入 `kPoints` 的三档参数。当前时间为试车初值，尚未完成物理标定。
 - 检查 DHT11 数据有效后，对传感器轻轻哈气观察湿度变化；在合适的测试阈值下验证 LED 报警，恢复正常后观察报警取消。
 - 完整走一轮，记录每点温湿度、完成数和有效样本数，中途长按 BOOT 验证停车。串口日志包含每段时长、到点、采样、报警和统计结果，可用于排查问题。
-- 运行时如果 OLED 通信失败，固件立即停车并进入故障状态；检查接线后复位。地面测试需远离台阶、人员和障碍物。
+- 固件在每次出发前及运行中的画面刷新时检查 OLED 通信。发现故障后停车，断电检查接线后复位。地面测试需远离台阶、人员和障碍物。
 - GPIO、方向、行驶标定及传感器读数均以实车测试为准。
 
 ## 小组协作

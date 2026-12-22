@@ -18,7 +18,11 @@ inline constexpr int kOledAddress = 0x3C;
 inline constexpr bool kOledRotate180 = true;
 
 // 接线、电机方向或实车跑偏时，在这里调节。
+#ifdef JL_BENCH_TEST
+inline constexpr bool kEnableMotors = false;
+#else
 inline constexpr bool kEnableMotors = true; // false 时仅演练巡检流程，不驱动电机
+#endif
 inline constexpr bool kReverseLeft = false;
 inline constexpr bool kReverseRight = false;
 inline constexpr int kLeftTrim = 0;
