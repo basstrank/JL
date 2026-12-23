@@ -30,7 +30,8 @@ public:
     esp_err_t Init();
     void SetLeftSpeed(int percent);
     void SetRightSpeed(int percent);
-    void Forward(int percent);
+    void Forward(int percent, int left_trim = 0, int right_trim = 0);
+    void Brake(int duration_ms);
     void Stop();
 private:
     void SetWheel(int first_channel, int percent);

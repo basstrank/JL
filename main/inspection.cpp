@@ -92,13 +92,16 @@ void InspectionTask::StartPoint() {
     point_has_sample_ = false;
     sensor_failed_ = false;
     state_ = State::Moving;
-    ESP_LOGI(kTag, "Move to %s: %d%%, %d ms", point.name, mode.speed_percent, point.drive_ms[gear_]);
-    motion_.Forward(mode.speed_percent);
+    ESP_LOGI(kTag, "Move to %s: L=%d%% R=%d%%, %d ms", point.name,
+             std::clamp(mode.speed_percent + mode.left_trim, 0, 100),
+             std::clamp(mode.speed_percent + mode.right_trim, 0, 100),
+             point.drive_ms[gear_]);
+    motion_.Forward(mode.speed_percent, mode.left_trim, mode.right_trim);
     timer_.Start(NowMs(), point.drive_ms[gear_]);
 }
 
 void InspectionTask::Arrive() {
-    motion_.Stop();
+    motion_.Brake(config::kBrakeMs);
     state_ = State::Staying;
     int duration = config::kGears[gear_].stay_ms + config::kPoints[point_].stay_ms;
     timer_.Start(NowMs(), duration);

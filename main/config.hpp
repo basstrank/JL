@@ -25,9 +25,8 @@ inline constexpr bool kEnableMotors = true; // false 时仅演练巡检流程，
 #endif
 inline constexpr bool kReverseLeft = false;
 inline constexpr bool kReverseRight = false;
-inline constexpr int kLeftTrim = 0;
-inline constexpr int kRightTrim = 0;
 inline constexpr int kPwmFrequency = 2000;
+inline constexpr int kBrakeMs = 80; // TC1508A 双高能耗制动时长，抑制停转滑行差
 inline constexpr int kDebounceMs = 30;
 inline constexpr int kDoubleClickMs = 350;
 inline constexpr int kLongPressMs = 800;
@@ -39,12 +38,15 @@ struct Gear {
     const char* name;
     int speed_percent;
     int stay_ms;
+    int left_trim;  // 左轮分档占空比补偿
+    int right_trim; // 右轮分档占空比补偿
 };
 
+// 按实车地面测试分档补偿，抵消不同占空比下的电机非线性差速。
 inline constexpr Gear kGears[] = {
-    {"SLOW", 60, 8000},
-    {"NORMAL", 70, 6000},
-    {"FAST", 80, 4000}
+    {"SLOW", 78, 8000, 11, 0},  // 左 89% / 右 78%（二分取中：+9 左偏 / +13 右偏）
+    {"NORMAL", 88, 6000, 5, 0}, // 左 93% / 右 88%（已验证特别好，保持不变）
+    {"FAST", 95, 4000, 4, 0}    // 左 99% / 右 95%（二分取中：+3 左偏 / +5 右偏）
 };
 
 struct InspectionPoint {
@@ -53,11 +55,11 @@ struct InspectionPoint {
     int stay_ms;     // 附加停留时间，通常为 0
 };
 
-// 初始试车值，按地面实测距离和速度标定后再修改。
+// 小场地演示标定值：三档均以 10 / 15 / 20 cm 为目标停靠距离。
 inline constexpr InspectionPoint kPoints[] = {
-    {"P1", {600, 500, 450}, 0},
-    {"P2", {850, 750, 650}, 0},
-    {"P3", {1050, 900, 800}, 0}
+    {"P1", {590, 500, 410}, 0},
+    {"P2", {840, 725, 575}, 0},
+    {"P3", {1090, 985, 740}, 0}
 };
 
 inline constexpr int kGearCount = sizeof(kGears) / sizeof(kGears[0]);

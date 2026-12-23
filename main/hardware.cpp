@@ -179,9 +179,20 @@ void Motion::SetLeftSpeed(int percent) {
 void Motion::SetRightSpeed(int percent) {
     SetWheel(2, config::kReverseRight ? -percent : percent);
 }
-void Motion::Forward(int percent) {
-    SetLeftSpeed(std::clamp(percent + config::kLeftTrim, 0, 100));
-    SetRightSpeed(std::clamp(percent + config::kRightTrim, 0, 100));
+void Motion::Forward(int percent, int left_trim, int right_trim) {
+    SetLeftSpeed(std::clamp(percent + left_trim, 0, 100));
+    SetRightSpeed(std::clamp(percent + right_trim, 0, 100));
+}
+void Motion::Brake(int duration_ms) {
+    if constexpr (!config::kEnableMotors) return;
+    // TC1508A 真值表：IN1=IN2=1 为能耗制动，短接电机两端消除惯性滑行。
+    for (int i = 0; i < 4; ++i) {
+        const auto ch = static_cast<ledc_channel_t>(i);
+        ESP_ERROR_CHECK(ledc_set_duty(LEDC_LOW_SPEED_MODE, ch, kDutyMax));
+        ESP_ERROR_CHECK(ledc_update_duty(LEDC_LOW_SPEED_MODE, ch));
+    }
+    if (duration_ms > 0) vTaskDelay(pdMS_TO_TICKS(duration_ms));
+    Stop();
 }
 void Motion::Stop() {
     SetLeftSpeed(0);
